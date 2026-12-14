@@ -141,6 +141,7 @@ def _llm_reply(state: ConversationState, merchant_message: str, deadline: Option
             cta = "binary_yes_stop"
         return {"action": "send", "body": body, "cta": cta, "rationale": rationale}
     except (LLMError, ValueError, json.JSONDecodeError) as e:
+        print(f"reply failed: {e}", flush=True)
         return {"action": "wait", "wait_seconds": 900, "rationale": f"reply_composition_failed: {e}"}
 
 

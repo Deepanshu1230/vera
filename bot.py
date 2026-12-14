@@ -133,7 +133,7 @@ TICK_TIME_BUDGET_SECONDS = 25.0   # leaves ~5s slack under the judge's 30s hard 
 REPLY_TIME_BUDGET_SECONDS = 25.0
 
 @app.post("/v1/tick")
-async def tick(body: TickBody):
+def tick(body: TickBody):
     actions: list[dict] = []
     deadline = time.monotonic() + TICK_TIME_BUDGET_SECONDS
 
@@ -216,7 +216,7 @@ class ReplyBody(BaseModel):
     turn_number: int
 
 @app.post("/v1/reply")
-async def reply(body: ReplyBody):
+def reply(body: ReplyBody):
     state = conversations.setdefault(body.conversation_id, ConversationState(
         conversation_id=body.conversation_id, merchant_id=body.merchant_id, customer_id=body.customer_id,
     ))

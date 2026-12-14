@@ -79,22 +79,60 @@ def _safe(d: Optional[dict], *path, default=None):
     return cur if cur is not None else default
 
 
+def _slim(value, ref, key=""):
+    """Shrink context: keep the first 3 list items, plus any the trigger refers to or active offers."""
+    if isinstance(value, dict):
+        return {k: _slim(v, ref, k) for k, v in value.items()}
+    if isinstance(value, list):
+        if key == "conversation_history":
+            value = value[-3:]
+        else:
+            value = [v for i, v in enumerate(value) if i < 3 or (isinstance(v, dict) and (
+                v.get("status") == "active" or (v.get("id") and str(v["id"]) in ref)))]
+        return [_slim(v, ref) for v in value]
+    return value
+
+
+def _fallback(merchant, trigger):
+    """Used when the LLM fails. Only states facts present in the merchant context."""
+    identity = merchant.get("identity") or {}
+    perf = merchant.get("performance") or {}
+    name = identity.get("owner_first_name") or identity.get("name")
+    views, calls = perf.get("views"), perf.get("calls")
+    if not name or views is None or calls is None:
+        return None
+    days = perf.get("window_days")
+    period = f" in the last {days} days" if days else ""
+    offer = next((o.get("title") for o in merchant.get("offers") or []
+                  if isinstance(o, dict) and o.get("status") == "active" and o.get("title")), None)
+    about = f" about your offer '{offer}'" if offer else ""
+    return {
+        "body": f"Hi {name}, your listing shows {views} views and {calls} calls{period}. "
+                f"Want me to draft a post{about} for you to review? Reply YES.",
+        "cta": "binary_yes_stop",
+        "send_as": "vera",
+        "suppression_key": trigger.get("suppression_key", ""),
+        "rationale": "LLM unavailable; fallback built from merchant performance data.",
+    }
+
+
 def _build_user_prompt(category: dict, merchant: dict, trigger: dict, customer: Optional[dict]) -> str:
+    ref = json.dumps(trigger, ensure_ascii=False)
     sections = [
         "## CATEGORY CONTEXT",
-        json.dumps(category, ensure_ascii=False, indent=2),
+        json.dumps(_slim(category, ref), ensure_ascii=False, separators=(",", ":")),
         "",
         "## MERCHANT CONTEXT",
-        json.dumps(merchant, ensure_ascii=False, indent=2),
+        json.dumps(_slim(merchant, ref), ensure_ascii=False, separators=(",", ":")),
         "",
         "## TRIGGER CONTEXT (why message now)",
-        json.dumps(trigger, ensure_ascii=False, indent=2),
+        json.dumps(_slim(trigger, ref), ensure_ascii=False, separators=(",", ":")),
     ]
     if customer:
         sections += [
             "",
             "## CUSTOMER CONTEXT (this message goes to the merchant's customer, on the merchant's behalf)",
-            json.dumps(customer, ensure_ascii=False, indent=2),
+            json.dumps(_slim(customer, ref), ensure_ascii=False, separators=(",", ":")),
         ]
     sections += [
         "",
@@ -171,6 +209,10 @@ def compose(category: dict, merchant: dict, trigger: dict, customer: Optional[di
         parsed = _extract_json(raw)
         result = _validate_and_normalize(parsed, trigger, customer)
     except (LLMError, ValueError, json.JSONDecodeError) as e:
+        print(f"compose failed: {e}", flush=True)
+        fallback = None if customer else _fallback(merchant, trigger)
+        if fallback and not already_sent(fallback["body"], merchant):
+            return fallback
         # Fail safe rather than fail loud: an empty actions list is always a valid /v1/tick
         # response, so callers can treat a composition failure (including "ran out of time
         # budget") as "nothing to send this tick" rather than a crash.

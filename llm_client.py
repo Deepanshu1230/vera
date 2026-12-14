@@ -55,7 +55,7 @@ def _model() -> str:
     return os.environ.get("LLM_MODEL", default_models.get(provider, "mock-model"))
 
 
-def _post_json(url: str, headers: dict, payload: dict) -> dict:
+def _post_json(url: str, headers: dict, payload: dict, timeout: float = TIMEOUT_SECONDS) -> dict:
     data = json.dumps(payload).encode("utf-8")
     # Some providers (Groq's Cloudflare front-end in particular) reject the default
     # "Python-urllib/3.x" User-Agent as a bot signature (Cloudflare error 1010).
@@ -63,13 +63,15 @@ def _post_json(url: str, headers: dict, payload: dict) -> dict:
     headers = {**headers, "User-Agent": "Mozilla/5.0 (compatible; VeraBot/1.0)"}
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")
         raise LLMError(f"{_provider()} API error {e.code}: {body}") from e
     except urllib.error.URLError as e:
         raise LLMError(f"{_provider()} API unreachable: {e}") from e
+    except OSError as e:
+        raise LLMError(f"{_provider()} timed out: {e}") from e
 
 
 def _post_json_with_retry(url: str, headers: dict, payload: dict, deadline: float | None = None) -> dict:
@@ -86,7 +88,8 @@ def _post_json_with_retry(url: str, headers: dict, payload: dict, deadline: floa
     last_error: LLMError | None = None
     for attempt in range(MAX_RETRIES):
         try:
-            return _post_json(url, headers, payload)
+            left = TIMEOUT_SECONDS if deadline is None else max(1.0, min(TIMEOUT_SECONDS, deadline - time.monotonic()))
+            return _post_json(url, headers, payload, left)
         except LLMError as e:
             msg = str(e)
             if "429" not in msg and "rate_limit" not in msg:
@@ -105,7 +108,7 @@ def _post_json_with_retry(url: str, headers: dict, payload: dict, deadline: floa
     raise last_error
 
 
-def complete_json(system_prompt: str, user_prompt: str, max_tokens: int = 1500,
+def complete_json(system_prompt: str, user_prompt: str, max_tokens: int = 900,
                    deadline: float | None = None) -> str:
     """
     Sends a system + user prompt to the configured LLM and returns the raw text response.
