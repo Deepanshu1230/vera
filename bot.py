@@ -62,7 +62,7 @@ def _now_iso() -> str:
 # ---------------------------------------------------------------------------
 # GET /v1/healthz
 # ---------------------------------------------------------------------------
-@app.get("/v1/healthz")
+@app.api_route("/v1/healthz", methods=["GET", "HEAD"])
 async def healthz():
     counts = {"category": 0, "merchant": 0, "customer": 0, "trigger": 0}
     for (scope, _cid) in contexts.keys():
