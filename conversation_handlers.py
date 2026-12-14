@@ -25,6 +25,10 @@ from llm_client import complete_json, LLMError
 MAX_TURNS = 5
 AUTO_REPLY_REPEAT_THRESHOLD = 3  # same merchant text 3+ times => treat as canned auto-reply
 
+# Merchants we already tried to reach past an auto-reply. Kept outside ConversationState
+# because the same merchant can show up under a new conversation_id.
+auto_reply_probed: set[str] = set()
+
 # Common WhatsApp Business canned-autoreply openers (English + Hindi), used as a fast
 # heuristic in addition to the "seen 3+ times" rule so we can react on the *first* sighting.
 AUTO_REPLY_PATTERNS = [
@@ -53,6 +57,13 @@ ABUSE_PATTERNS = [
     r"\bidiot\b", r"\bstupid\b", r"\buseless\b", r"\bshut up\b",
     # deliberately conservative — real deployments should use a proper moderation model
 ]
+
+# Claims of actions the bot cannot actually perform.
+FALSE_CLAIM = re.compile(
+    r"\b(i(['’]ve| have)( just)? (sent|emailed|shared|created|launched|updated|scheduled|activated)"
+    r"|(sent|emailed) you|sending (you|it|the))\b",
+    re.IGNORECASE,
+)
 
 
 def _matches_any(text: str, patterns: list[str]) -> bool:
@@ -92,11 +103,12 @@ conversation with a merchant (or their customer). You are given the conversation
 the merchant's latest message. Produce the single best next message.
 
 Rules (same as first-touch composition):
-- One concrete fact, one clear reason for this reply, one CTA at most, no re-introducing yourself.
+- One clear reason for this reply, one CTA at most, no re-introducing yourself.
+- Use only facts that appear in the conversation. Never invent numbers, offers or events.
 - Never repeat a message body already shown in the transcript.
-- Honor explicit intent immediately: if the merchant just said something like "let's do it" /
-  "go ahead" / "I want to join", do NOT ask another qualifying question — move straight to the
-  concrete next step (e.g. "Great — sending you the signup link now" / "Done, drafting X for you").
+- If the merchant commits ("let's do it" / "go ahead"), do not ask another qualifying question.
+  State the concrete next step and ask them to reply CONFIRM.
+- You cannot send emails or links, or change listings or campaigns. Never say you have done so.
 - If the merchant asks an unrelated question, answer briefly and politely, then steer back to
   the original purpose in the same message — do not ignore them and do not get derailed.
 - If the merchant is rude, stay calm and professional; do not mirror hostility.
@@ -123,6 +135,10 @@ def _llm_reply(state: ConversationState, merchant_message: str, deadline: Option
         rationale = str(parsed.get("rationale", "")).strip() or "Continued conversation."
         if not body:
             raise ValueError("empty body from LLM")
+        if FALSE_CLAIM.search(body):
+            body = ("Great. Next step: I'll prepare a draft here for you to review. "
+                    "Nothing goes live until you approve it. Reply CONFIRM to proceed.")
+            cta = "binary_yes_stop"
         return {"action": "send", "body": body, "cta": cta, "rationale": rationale}
     except (LLMError, ValueError, json.JSONDecodeError) as e:
         return {"action": "wait", "wait_seconds": 900, "rationale": f"reply_composition_failed: {e}"}
@@ -152,13 +168,15 @@ def respond(state: ConversationState, merchant_message: str, deadline: Optional[
     repeat_count = state.merchant_message_count(merchant_message)
     looks_canned = _matches_any(merchant_message, AUTO_REPLY_PATTERNS)
     if looks_canned or repeat_count >= AUTO_REPLY_REPEAT_THRESHOLD:
-        if state.auto_reply_probe_sent:
+        key = state.merchant_id or state.conversation_id
+        if state.auto_reply_probe_sent or key in auto_reply_probed:
             state.ended = True
             return {"action": "end",
                     "rationale": "Auto-reply confirmed (canned phrasing / repeated verbatim text) "
                                  "and a human hand-off was already attempted once; exiting gracefully "
                                  "rather than burning further turns on a WhatsApp Business bot."}
         state.auto_reply_probe_sent = True
+        auto_reply_probed.add(key)
         body = ("Samajh gayi — lagta hai yeh auto-reply hai. Kya main directly owner/manager se "
                 "connect kar sakti hoon, ya 2 min ka time chahiye?")
         return {"action": "send", "body": body, "cta": "open_ended",
