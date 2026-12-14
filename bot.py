@@ -129,7 +129,7 @@ class TickBody(BaseModel):
 
 
 
-TICK_TIME_BUDGET_SECONDS = 25.0   # leaves ~5s slack under the judge's 30s hard timeout
+TICK_TIME_BUDGET_SECONDS = 10.0   # leaves ~5s slack under the judge's 30s hard timeout
 REPLY_TIME_BUDGET_SECONDS = 25.0
 
 @app.post("/v1/tick")
